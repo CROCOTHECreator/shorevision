@@ -1,0 +1,482 @@
+// 这个文件包含后续要添加到map.html的代码 (接续1242行之后)
+
+    // =========================================================================
+    // 地图初始化模块
+    // =========================================================================
+    
+    const map = new mapboxgl.Map({
+      container: 'map',
+      style: 'mapbox://styles/mapbox/satellite-streets-v12',
+      center: initialView.center,
+      zoom: initialView.zoom,
+      pitch: 0,
+      bearing: 0,
+      antialias: true
+    });
+
+    // 添加地图控件
+    map.addControl(new mapboxgl.NavigationControl(), 'top-right');
+    map.addControl(new mapboxgl.ScaleControl({ unit: 'metric' }), 'bottom-right');
+    map.addControl(new mapboxgl.FullscreenControl(), 'top-right');
+    map.addControl(new mapboxgl.GeolocateControl({
+      positionOptions: { enableHighAccuracy: true },
+      trackUserLocation: true,
+      showUserHeading: true
+    }), 'top-right');
+
+    // 初始化绘图工具
+    draw = new MapboxDraw({
+      displayControlsDefault: false,
+      controls: {},
+      styles: [
+        {
+          id: 'gl-draw-polygon-fill-inactive',
+          type: 'fill',
+          filter: ['all', ['==', 'active', 'false'], ['==', '$type', 'Polygon'], ['!=', 'mode', 'static']],
+          paint: { 'fill-color': '#3bb2d0', 'fill-outline-color': '#3bb2d0', 'fill-opacity': 0.2 }
+        },
+        {
+          id: 'gl-draw-polygon-fill-active',
+          type: 'fill',
+          filter: ['all', ['==', 'active', 'true'], ['==', '$type', 'Polygon']],
+          paint: { 'fill-color': '#fbb03b', 'fill-outline-color': '#fbb03b', 'fill-opacity': 0.2 }
+        },
+        {
+          id: 'gl-draw-polygon-stroke-inactive',
+          type: 'line',
+          filter: ['all', ['==', 'active', 'false'], ['==', '$type', 'Polygon'], ['!=', 'mode', 'static']],
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: { 'line-color': '#3bb2d0', 'line-width': 2 }
+        },
+        {
+          id: 'gl-draw-polygon-stroke-active',
+          type: 'line',
+          filter: ['all', ['==', 'active', 'true'], ['==', '$type', 'Polygon']],
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: { 'line-color': '#fbb03b', 'line-width': 2 }
+        },
+        {
+          id: 'gl-draw-line-inactive',
+          type: 'line',
+          filter: ['all', ['==', 'active', 'false'], ['==', '$type', 'LineString'], ['!=', 'mode', 'static']],
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: { 'line-color': '#3bb2d0', 'line-width': 2 }
+        },
+        {
+          id: 'gl-draw-line-active',
+          type: 'line',
+          filter: ['all', ['==', 'active', 'true'], ['==', '$type', 'LineString']],
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: { 'line-color': '#fbb03b', 'line-width': 2 }
+        },
+        {
+          id: 'gl-draw-point-inactive',
+          type: 'circle',
+          filter: ['all', ['==', 'active', 'false'], ['==', '$type', 'Point'], ['==', 'meta', 'feature'], ['!=', 'mode', 'static']],
+          paint: { 'circle-radius': 5, 'circle-color': '#3bb2d0' }
+        },
+        {
+          id: 'gl-draw-point-active',
+          type: 'circle',
+          filter: ['all', ['==', 'active', 'true'], ['==', '$type', 'Point'], ['==', 'meta', 'feature']],
+          paint: { 'circle-radius': 7, 'circle-color': '#fbb03b' }
+        },
+        {
+          id: 'gl-draw-polygon-and-line-vertex-inactive',
+          type: 'circle',
+          filter: ['all', ['==', 'meta', 'vertex'], ['==', '$type', 'Point'], ['!=', 'mode', 'static']],
+          paint: { 'circle-radius': 3, 'circle-color': '#fbb03b' }
+        }
+      ]
+    });
+
+    map.addControl(draw, 'top-left');
+
+    // =========================================================================
+    // 数据加载与图层管理模块
+    // =========================================================================
+    
+    function prepareTerrainSource() {
+      if (!map.getSource('mapbox-dem')) {
+        map.addSource('mapbox-dem', {
+          type: 'raster-dem',
+          url: 'mapbox://mapbox.mapbox-terrain-dem-v1',
+          tileSize: 512,
+          maxzoom: 14
+        });
+      }
+    }
+
+    function loadCoastline() {
+      fetch('./coastline.geojson')
+        .then(response => response.json())
+        .then(data => {
+          if (!map.getSource('coastline')) {
+            map.addSource('coastline', { type: 'geojson', data: data });
+            map.addLayer({
+              id: 'coastline-layer',
+              type: 'line',
+              source: 'coastline',
+              layout: { 'line-join': 'round', 'line-cap': 'round' },
+              paint: { 'line-color': '#0ea5e9', 'line-width': 2, 'line-opacity': coastlineOpacityValue }
+            });
+            showStatus('✅ 海岸线数据加载完成');
+          }
+        })
+        .catch(error => {
+          console.warn('海岸线数据加载失败:', error);
+          showStatus('⚠️ 海岸线数据加载失败', 3000);
+        });
+    }
+
+    function loadVulnerability() {
+      const bounds = map.getBounds();
+      const vulnerabilityData = generateVulnerabilityGrid(bounds, 5);
+      if (!map.getSource('vulnerability')) {
+        map.addSource('vulnerability', { type: 'geojson', data: vulnerabilityData });
+        map.addLayer({
+          id: 'vulnerability-layer',
+          type: 'fill',
+          source: 'vulnerability',
+          paint: {
+            'fill-color': [
+              'interpolate', ['linear'], ['get', 'vulnerability_score'],
+              0, '#4ade80', 0.3, '#fbbf24', 0.6, '#fb923c', 1, '#ef4444'
+            ],
+            'fill-opacity': vulnerabilityOpacityValue
+          }
+        });
+        map.addLayer({
+          id: 'vulnerability-outline',
+          type: 'line',
+          source: 'vulnerability',
+          paint: {
+            'line-color': '#64748b',
+            'line-width': 0.5,
+            'line-opacity': Math.min(1, vulnerabilityOpacityValue + 0.2)
+          }
+        });
+        showStatus('✅ 脆弱性评估数据加载完成');
+      }
+    }
+
+    function generateInundationData(bounds, year) {
+      const bbox = [bounds._sw.lng, bounds._sw.lat, bounds._ne.lng, bounds._ne.lat];
+      try {
+        const grid = turf.squareGrid(bbox, 3, { units: 'kilometers' });
+        const yearFactor = (year - 2030) / 70;
+        const features = grid.features.filter((feature, index) => {
+          const centroid = turf.centroid(feature);
+          const lat = centroid.geometry.coordinates[1];
+          const lng = centroid.geometry.coordinates[0];
+          const distanceToCoast = Math.abs(Math.sin(lng * 10) * 0.3);
+          const elevationFactor = Math.cos(lat * 15) * 0.5 + 0.5;
+          return (distanceToCoast < 0.2 + yearFactor * 0.3) && (elevationFactor < 0.4 + yearFactor * 0.2);
+        });
+        features.forEach(feature => {
+          feature.properties = {
+            year: year,
+            depth_m: Math.random() * 5 + 0.5,
+            scenario: 'SSP5-8.5'
+          };
+        });
+        return { type: 'FeatureCollection', features: features };
+      } catch (error) {
+        console.error('生成淹没数据时出错:', error);
+        return { type: 'FeatureCollection', features: [] };
+      }
+    }
+
+    function loadInundationLayers() {
+      scenarioYears.forEach(year => {
+        const sourceId = `inundation-${year}`;
+        if (!map.getSource(sourceId)) {
+          const bounds = map.getBounds();
+          const inundationData = generateInundationData(bounds, year);
+          map.addSource(sourceId, { type: 'geojson', data: inundationData });
+          map.addLayer({
+            id: `inundation-layer-${year}`,
+            type: 'fill',
+            source: sourceId,
+            layout: { 'visibility': year === 2030 ? 'visible' : 'none' },
+            paint: { 'fill-color': '#0ea5e9', 'fill-opacity': 0.5 }
+          });
+        }
+      });
+    }
+
+    function showInundationYear(year, announce = true) {
+      scenarioYears.forEach(y => {
+        const layerId = `inundation-layer-${y}`;
+        if (map.getLayer(layerId)) {
+          map.setLayoutProperty(layerId, 'visibility', y === parseInt(year) ? 'visible' : 'none');
+        }
+      });
+      activeInundationYear = year;
+      if (announce) showStatus(`🌊 已切换到 ${year} 年情景`);
+    }
+
+    // =========================================================================
+    // 事件处理模块
+    // =========================================================================
+    
+    let measurementMode = null;
+    const measurementControl = {
+      activeMode: null,
+      setActiveMode(mode) { this.activeMode = mode; }
+    };
+
+    function updateMeasurements() {
+      const data = draw.getAll();
+      if (!data.features.length || !measurementInfo) return;
+      const feature = data.features[data.features.length - 1];
+      let html = '';
+      if (measurementMode === 'distance' && feature.geometry.type === 'LineString') {
+        const length = calculateLineLength(feature);
+        html = `<div><i class="fa-solid fa-ruler"></i> <strong>距离:</strong> ${formatLength(length)}</div>`;
+      } else if (measurementMode === 'area' && feature.geometry.type === 'Polygon') {
+        const area = calculatePolygonArea(feature);
+        const perimeter = calculateLineLength(turf.polygonToLine(feature));
+        html = `<div><i class="fa-solid fa-draw-polygon"></i> <strong>面积:</strong> ${formatArea(area)}</div>
+          <div style="margin-top: 4px;"><i class="fa-solid fa-ruler"></i> <strong>周长:</strong> ${formatLength(perimeter)}</div>`;
+      }
+      if (html) {
+        measurementInfo.innerHTML = html;
+        measurementInfo.classList.add('visible');
+        measurementInfo.style.display = 'flex';
+      }
+    }
+
+    // 地图工具栏事件处理
+    if (mapToolbar) {
+      mapToolbar.addEventListener('click', (event) => {
+        const button = event.target.closest('button[data-action]');
+        if (!button) return;
+        const action = button.dataset.action;
+        
+        if (!['scale-lock', 'scenario', 'toggle-3d'].includes(action)) {
+          mapToolbar.querySelectorAll('button').forEach(btn => {
+            if (btn !== button && !['scale-lock', 'scenario', 'toggle-3d'].includes(btn.dataset.action)) {
+              btn.classList.remove('active');
+            }
+          });
+        }
+        
+        switch (action) {
+          case 'home': {
+            map.flyTo({ center: initialView.center, zoom: initialView.zoom, pitch: 0, bearing: 0, essential: true });
+            showStatus('🏠 已返回初始视图');
+            break;
+          }
+          case 'scale-lock': {
+            scaleLocked = !scaleLocked;
+            button.classList.toggle('active', scaleLocked);
+            const icon = button.querySelector('i');
+            if (icon) {
+              icon.className = scaleLocked ? (button.dataset.iconActive || 'fa-solid fa-lock') : 
+                (button.dataset.iconInactive || 'fa-solid fa-lock-open');
+            }
+            if (scaleLocked) {
+              map.scrollZoom.disable();
+              map.touchZoomRotate.disable();
+              showStatus('🔒 比例尺已锁定');
+            } else {
+              map.scrollZoom.enable();
+              map.touchZoomRotate.enable();
+              showStatus('🔓 比例尺已解锁');
+            }
+            break;
+          }
+          case 'query': {
+            const isActive = button.classList.toggle('active');
+            setQueryMode(isActive);
+            break;
+          }
+          case 'measure-distance': {
+            const isActive = !button.classList.contains('active');
+            button.classList.toggle('active', isActive);
+            if (isActive) {
+              measurementMode = 'distance';
+              measurementControl.setActiveMode('distance');
+              draw.changeMode('draw_line_string');
+              showStatus('📏 距离量测模式已激活');
+            } else {
+              measurementMode = null;
+              measurementControl.setActiveMode(null);
+              draw.changeMode('simple_select');
+              if (measurementInfo) {
+                measurementInfo.classList.remove('visible');
+                measurementInfo.style.display = 'none';
+              }
+            }
+            break;
+          }
+          case 'measure-area': {
+            const isActive = !button.classList.contains('active');
+            button.classList.toggle('active', isActive);
+            if (isActive) {
+              measurementMode = 'area';
+              measurementControl.setActiveMode('area');
+              draw.changeMode('draw_polygon');
+              showStatus('📐 面积量测模式已激活');
+            } else {
+              measurementMode = null;
+              measurementControl.setActiveMode(null);
+              draw.changeMode('simple_select');
+              if (measurementInfo) {
+                measurementInfo.classList.remove('visible');
+                measurementInfo.style.display = 'none';
+              }
+            }
+            break;
+          }
+          case 'scenario': {
+            const isActive = !button.classList.contains('active');
+            button.classList.toggle('active', isActive);
+            if (timelinePanel) timelinePanel.classList.toggle('hidden', !isActive);
+            if (timelineSlider) timelineSlider.disabled = !isActive;
+            const icon = button.querySelector('i');
+            if (icon && button.dataset.iconActive && button.dataset.iconInactive) {
+              icon.className = isActive ? button.dataset.iconActive : button.dataset.iconInactive;
+            }
+            showStatus(isActive ? '▶️ 情景预测已启动' : '⏹️ 情景预测已停止');
+            break;
+          }
+          case 'toggle-3d': {
+            const is3D = map.getPitch() > 0;
+            if (is3D) {
+              map.easeTo({ pitch: 0, bearing: 0, duration: 1000 });
+              map.setTerrain(null);
+              button.classList.remove('active');
+              showStatus('🗺️ 已切换到2D模式');
+            } else {
+              map.easeTo({ pitch: 60, duration: 1000 });
+              map.setTerrain({ source: 'mapbox-dem', exaggeration: 1.5 });
+              button.classList.add('active');
+              showStatus('🏔️ 已切换到3D模式');
+            }
+            break;
+          }
+          case 'guide': {
+            if (infoSidebar) {
+              const isVisible = !infoSidebar.classList.contains('hidden');
+              infoSidebar.classList.toggle('hidden', isVisible);
+              button.classList.toggle('active', !isVisible);
+              showStatus(isVisible ? '📕 操作指南已关闭' : '📖 操作指南已打开');
+            }
+            break;
+          }
+          case 'screenshot': {
+            map.once('render', () => {
+              try {
+                const canvas = map.getCanvas();
+                const link = document.createElement('a');
+                link.download = `shorevision_screenshot_${Date.now()}.png`;
+                link.href = canvas.toDataURL();
+                link.click();
+                showStatus('📸 截图已保存');
+              } catch (error) {
+                console.error('截图失败:', error);
+                showStatus('❌ 截图失败', 3000);
+              }
+            });
+            map.triggerRepaint();
+            break;
+          }
+          case 'clear': {
+            draw.deleteAll();
+            measurementMode = null;
+            measurementControl.setActiveMode(null);
+            if (measurementInfo) {
+              measurementInfo.classList.remove('visible');
+              measurementInfo.style.display = 'none';
+            }
+            if (mapToolbar) {
+              const distBtn = mapToolbar.querySelector('[data-action="measure-distance"]');
+              const areaBtn = mapToolbar.querySelector('[data-action="measure-area"]');
+              if (distBtn) distBtn.classList.remove('active');
+              if (areaBtn) areaBtn.classList.remove('active');
+            }
+            setQueryMode(false);
+            closeAllPopups();
+            showStatus('🧹 已清除量测与查询结果');
+            break;
+          }
+        }
+      });
+    }
+
+    function setQueryMode(active) {
+      if (!active && queryHandlerAttached) {
+        map.off('click', handleMapQuery);
+        queryHandlerAttached = false;
+        map.getCanvas().style.cursor = '';
+        closeAllPopups();
+      } else if (active && !queryHandlerAttached) {
+        map.on('click', handleMapQuery);
+        queryHandlerAttached = true;
+        map.getCanvas().style.cursor = 'crosshair';
+        showStatus('🎯 查询模式已激活，点击地图查询要素');
+      }
+    }
+
+    function handleMapQuery(e) {
+      const features = map.queryRenderedFeatures(e.point, {
+        layers: ['vulnerability-layer', 'inundation-layer-2030', 'inundation-layer-2050', 
+                 'inundation-layer-2080', 'inundation-layer-2100', 'coastline-layer']
+      });
+      if (!features.length) {
+        showStatus('ℹ️ 此处无要素数据');
+        return;
+      }
+      const feature = features[0];
+      let html = '<div style="font-family: sans-serif; font-size: 13px;">';
+      if (feature.layer.id === 'vulnerability-layer') {
+        const props = feature.properties;
+        html += `<strong style="color: #1e40af;">脆弱性评估数据</strong><br>
+          <hr style="margin: 6px 0; border: none; border-top: 1px solid #e5e7eb;">
+          <strong>评分:</strong> ${(props.vulnerability_score * 100).toFixed(1)}%<br>
+          <strong>暴露度:</strong> ${(props.exposure * 100).toFixed(1)}%<br>
+          <strong>敏感性:</strong> ${(props.sensitivity * 100).toFixed(1)}%<br>
+          <strong>适应能力:</strong> ${(props.adaptability * 100).toFixed(1)}%<br>
+          <strong>面积:</strong> ${props.area_km2.toFixed(2)} km²<br>
+          <strong>人口估算:</strong> ${props.population_estimate.toLocaleString()} 人<br>
+          <strong>基础设施价值:</strong> ${(props.infrastructure_value / 10000).toFixed(0)} 万元`;
+      } else if (feature.layer.id.startsWith('inundation-layer')) {
+        const props = feature.properties;
+        html += `<strong style="color: #0ea5e9;">淹没模拟数据</strong><br>
+          <hr style="margin: 6px 0; border: none; border-top: 1px solid #e5e7eb;">
+          <strong>年份:</strong> ${props.year}<br>
+          <strong>水深:</strong> ${props.depth_m.toFixed(2)} m<br>
+          <strong>情景:</strong> ${props.scenario}`;
+      } else if (feature.layer.id === 'coastline-layer') {
+        html += `<strong style="color: #0ea5e9;">海岸线要素</strong><br>
+          <hr style="margin: 6px 0; border: none; border-top: 1px solid #e5e7eb;">
+          <strong>类型:</strong> 自然海岸线<br>
+          <strong>来源:</strong> 遥感影像解译`;
+      }
+      html += '</div>';
+      const popup = new mapboxgl.Popup({ closeButton: true, closeOnClick: true, maxWidth: '300px' })
+        .setLngLat(e.lngLat)
+        .setHTML(html)
+        .addTo(map);
+      activePopups.push(popup);
+      popup.on('close', () => {
+        const index = activePopups.indexOf(popup);
+        if (index > -1) activePopups.splice(index, 1);
+      });
+    }
+
+    map.on('draw.create', updateMeasurements);
+    map.on('draw.update', updateMeasurements);
+    map.on('draw.delete', () => {
+      if (measurementInfo) {
+        measurementInfo.classList.remove('visible');
+        measurementInfo.style.display = 'none';
+      }
+      if (measurementMode) showStatus('🧹 已清空测量图形');
+    });
+
+
+
+
